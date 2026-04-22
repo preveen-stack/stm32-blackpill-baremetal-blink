@@ -1,106 +1,121 @@
 #include <stdint.h>
 
-/* =========================
-   Peripheral base addresses
-   ========================= */
 #define RCC_BASE     0x40023800
-#define GPIOC_BASE   0x40020800
-#define SYSTICK_BASE 0xE000E010
+#define GPIOA_BASE   0x40020000
+#define USART1_BASE  0x40011000
 
-/* =========================
-   RCC registers
-   ========================= */
 #define RCC_AHB1ENR (*(volatile uint32_t *)(RCC_BASE + 0x30))
+#define RCC_APB2ENR (*(volatile uint32_t *)(RCC_BASE + 0x44))
 
-/* =========================
-   GPIOC registers
-   ========================= */
-#define GPIOC_MODER   (*(volatile uint32_t *)(GPIOC_BASE + 0x00))
-#define GPIOC_OTYPER  (*(volatile uint32_t *)(GPIOC_BASE + 0x04))
-#define GPIOC_OSPEEDR (*(volatile uint32_t *)(GPIOC_BASE + 0x08))
-#define GPIOC_PUPDR   (*(volatile uint32_t *)(GPIOC_BASE + 0x0C))
-#define GPIOC_ODR     (*(volatile uint32_t *)(GPIOC_BASE + 0x14))
+#define GPIOA_MODER (*(volatile uint32_t *)(GPIOA_BASE + 0x00))
+#define GPIOA_AFRH  (*(volatile uint32_t *)(GPIOA_BASE + 0x24))
 
-/* =========================
-   SysTick registers
-   ========================= */
-#define SYST_CSR (*(volatile uint32_t *)(SYSTICK_BASE + 0x00))
-#define SYST_RVR (*(volatile uint32_t *)(SYSTICK_BASE + 0x04))
-#define SYST_CVR (*(volatile uint32_t *)(SYSTICK_BASE + 0x08))
+#define USART1_SR   (*(volatile uint32_t *)(USART1_BASE + 0x00))
+#define USART1_DR   (*(volatile uint32_t *)(USART1_BASE + 0x04))
+#define USART1_BRR  (*(volatile uint32_t *)(USART1_BASE + 0x08))
+#define USART1_CR1  (*(volatile uint32_t *)(USART1_BASE + 0x0C))
 
-/* =========================
-   Global tick (1 ms)
-   ========================= */
-volatile uint32_t sys_tick = 0;
+#define NVIC_ISER1 (*(volatile uint32_t *)0xE000E104)
 
-/* =========================
-   SysTick Handler
-   ========================= */
-void SysTick_Handler(void)
+#define BUF_SIZE 128
+
+volatile char tx_buf[BUF_SIZE];
+volatile int tx_head = 0;
+volatile int tx_tail = 0;
+
+volatile char rx_buf[BUF_SIZE];
+volatile int rx_head = 0;
+volatile int rx_tail = 0;void uart_init(void)
 {
-    sys_tick++;   // increments every 1 ms
+    /* Enable clocks */
+    RCC_AHB1ENR |= (1 << 0);   // GPIOA
+    RCC_APB2ENR |= (1 << 4);   // USART1
+
+    /* PA9, PA10 → Alternate function */
+    GPIOA_MODER &= ~((3 << (9*2)) | (3 << (10*2)));
+    GPIOA_MODER |=  ((2 << (9*2)) | (2 << (10*2)));
+
+    /* AF7 (USART1) */
+    GPIOA_AFRH &= ~((0xF << (4*(9-8))) | (0xF << (4*(10-8))));
+    GPIOA_AFRH |=  ((7 << (4*(9-8))) | (7 << (4*(10-8))));
+
+    /* Baud rate (16 MHz → 115200) */
+    USART1_BRR = 0x8B;
+
+    /* Enable RX, TX, RX interrupt */
+    USART1_CR1 = (1 << 13) | (1 << 3) | (1 << 2) | (1 << 5);
+
+    /* Enable USART1 interrupt (IRQ 37) */
+    NVIC_ISER1 |= (1 << (37 - 32));
 }
 
-/* =========================
-   SysTick init (1 ms tick)
-   ========================= */
-void systick_init(uint32_t cpu_hz)
+void uart_write(char c)
 {
-    uint32_t reload = (cpu_hz / 1000) - 1;
+    int next = (tx_head + 1) % BUF_SIZE;
 
-    SYST_RVR = reload;   // reload value
-    SYST_CVR = 0;        // clear current value
+    while (next == tx_tail);  // wait if full (rare)
 
-    /* Enable SysTick:
-       bit 2 = CLKSOURCE (processor clock)
-       bit 1 = TICKINT   (enable interrupt)
-       bit 0 = ENABLE
-    */
-    SYST_CSR = (1 << 2) | (1 << 1) | (1 << 0);
+    tx_buf[tx_head] = c;
+    tx_head = next;
+
+    /* Enable TXE interrupt */
+    USART1_CR1 |= (1 << 7);
 }
 
-/* =========================
-   Delay using SysTick (non-busy-wait friendly)
-   ========================= */
-void delay_ms(uint32_t ms)
+void uart_print(const char *s)
 {
-    uint32_t start = sys_tick;
-    while ((sys_tick - start) < ms);
+    while (*s)
+        uart_write(*s++);
 }
 
-void toggle_led(void) {
-     GPIOC_ODR ^= (1 << 13);
-}
-
-/* =========================
-   Main
-   ========================= */
-int main(void)
+void USART1_IRQHandler(void)
 {
-    /* 1. Enable GPIOC clock */
-    RCC_AHB1ENR |= (1 << 2);
+    /* RXNE: received data */
+    if (USART1_SR & (1 << 5))
+    {
+        char c = USART1_DR;
 
-    /* 2. Configure PC13 as output */
-    GPIOC_MODER &= ~(3 << (13 * 2));
-    GPIOC_MODER |=  (1 << (13 * 2));
-
-    GPIOC_OTYPER &= ~(1 << 13);          // push-pull
-    GPIOC_OSPEEDR &= ~(3 << (13 * 2));   // low speed
-    GPIOC_PUPDR &= ~(3 << (13 * 2));     // no pull
-
-    /* 3. Init SysTick (assuming 16 MHz HSI clock) */
-    systick_init(16000000);
-
-    uint32_t last = 0;
-
-    while(1) {
-        if ((sys_tick - last)  >= 500) {
-            last = sys_tick;
-            toggle_led();
+        int next = (rx_head + 1) % BUF_SIZE;
+        if (next != rx_tail) {
+            rx_buf[rx_head] = c;
+            rx_head = next;
         }
+    }
 
-        // cpu is free to do other work here
+    /* TXE: ready to send next byte */
+    if (USART1_SR & (1 << 7))
+    {
+        if (tx_tail != tx_head)
+        {
+            USART1_DR = tx_buf[tx_tail];
+            tx_tail = (tx_tail + 1) % BUF_SIZE;
+        }
+        else
+        {
+            /* No more data → disable TXE interrupt */
+            USART1_CR1 &= ~(1 << 7);
+        }
     }
 }
 
+int uart_read(char *c)
+{
+    if (rx_head == rx_tail)
+        return 0;
 
+    *c = rx_buf[rx_tail];
+    rx_tail = (rx_tail + 1) % BUF_SIZE;
+    return 1;
+}
+
+int main(void)
+{
+    uart_init();
+
+    while (1)
+    {
+        uart_print("USART1 working!\r\n");
+
+        for (volatile int i = 0; i < 5000000; i++);
+    }
+}
