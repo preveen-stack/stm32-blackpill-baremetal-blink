@@ -68,6 +68,10 @@ void delay_ms(uint32_t ms)
     while ((sys_tick - start) < ms);
 }
 
+void toggle_led(void) {
+     GPIOC_ODR ^= (1 << 13);
+}
+
 /* =========================
    Main
    ========================= */
@@ -87,14 +91,15 @@ int main(void)
     /* 3. Init SysTick (assuming 16 MHz HSI clock) */
     systick_init(16000000);
 
-    /* 4. Blink every 500 ms */
-    while (1)
-    {
-        GPIOC_ODR &= ~(1 << 13); // LED ON (active LOW)
-        delay_ms(1000);
+    uint32_t last = 0;
 
-        GPIOC_ODR |= (1 << 13);  // LED OFF
-        delay_ms(500);
+    while(1) {
+        if ((sys_tick - last)  >= 500) {
+            last = sys_tick;
+            toggle_led();
+        }
+
+        // cpu is free to do other work here
     }
 }
 
