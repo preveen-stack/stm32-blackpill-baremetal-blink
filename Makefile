@@ -1,0 +1,3 @@
+all:
+	arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -nostdlib -T linker.ld startup.c main.c -o firmware.elf &&\
+	arm-none-eabi-objcopy -O binary firmware.elf firmware.bin
